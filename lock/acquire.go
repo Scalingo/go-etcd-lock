@@ -5,10 +5,12 @@ import (
 	"sync"
 	"time"
 
+	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	etcdv3 "go.etcd.io/etcd/client/v3"
 	"go.etcd.io/etcd/client/v3/concurrency"
 
 	"github.com/Scalingo/go-utils/errors/v3"
+	"github.com/Scalingo/go-utils/retry"
 )
 
 type ErrAlreadyLocked struct{}
@@ -120,7 +122,7 @@ func (locker *EtcdLocker) acquire(ctx context.Context, key string, ttl int, wait
 
 	// A Session is a GRPC connection to ETCD API v3, the connection should be
 	// closed to release resources.
-	session, err := concurrency.NewSession(locker.client, concurrency.WithTTL(ttl))
+	session, err := locker.createSession(ctx, ttl, wait)
 	if err != nil {
 		return nil, errors.Wrap(ctx, err, "create lock session")
 	}
@@ -228,6 +230,28 @@ func (locker *EtcdLocker) acquire(ctx context.Context, key string, ttl int, wait
 	scheduleRelease(lock, ttl)
 
 	return lock, nil
+}
+
+func (locker *EtcdLocker) createSession(ctx context.Context, ttl int, wait bool) (*concurrency.Session, error) {
+	if !wait {
+		return concurrency.NewSession(locker.client, concurrency.WithTTL(ttl))
+	}
+
+	retryCtx, cancel := context.WithTimeout(ctx, locker.maxTryLockTimeout)
+	defer cancel()
+	retrier := retry.New(retry.WithWaitDuration(locker.cooldownTryLockDuration), retry.WithoutMaxAttempts())
+
+	var session *concurrency.Session
+	err := retrier.Do(retryCtx, func(context.Context) error {
+		// NewSession uses the etcd client's context to keep a successful lease alive.
+		var err error
+		session, err = concurrency.NewSession(locker.client, concurrency.WithTTL(ttl))
+		if err != nil && !errors.Is(err, rpctypes.ErrTooManyRequests) {
+			return retry.NewRetryCancelError(err)
+		}
+		return err
+	})
+	return session, err
 }
 
 func (locker *EtcdLocker) tryLock(ctx context.Context, mutex *concurrency.Mutex) error {

@@ -2,6 +2,8 @@
 
 ## To be Released
 
+* fix: retry transient lease rejections while waiting for a write lock
+
 ## v5.2.0
 
 * feat: add OpenTelemetry metrics
