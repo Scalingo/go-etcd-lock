@@ -3,6 +3,7 @@
 ## To be Released
 
 * fix: retry transient lease rejections while waiting for a write lock
+* fix: retry lock release operations when etcd returns too many requests
 
 ## v5.2.0
 

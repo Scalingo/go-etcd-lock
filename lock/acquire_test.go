@@ -2,15 +2,12 @@ package lock
 
 import (
 	"context"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
-	etcdv3 "go.etcd.io/etcd/client/v3"
-	"google.golang.org/grpc"
 
 	"github.com/Scalingo/go-utils/errors/v3"
 )
@@ -94,7 +91,7 @@ func TestAcquire(t *testing.T) {
 
 func TestWaitAcquireRetriesRejectedLeaseGrant(t *testing.T) {
 	t.Run("Acquire after a transient rejection", func(t *testing.T) {
-		client, grants := leaseGrantTestClient(t, func(attempt int32) error {
+		client, grants := clientWithRPCRejections(t, "/etcdserverpb.Lease/LeaseGrant", func(attempt int32) error {
 			if attempt == 1 {
 				return rpctypes.ErrGRPCRequestTooManyRequests
 			}
@@ -110,7 +107,7 @@ func TestWaitAcquireRetriesRejectedLeaseGrant(t *testing.T) {
 	})
 
 	t.Run("Stop retrying at the acquisition deadline", func(t *testing.T) {
-		client, _ := leaseGrantTestClient(t, func(int32) error {
+		client, _ := clientWithRPCRejections(t, "/etcdserverpb.Lease/LeaseGrant", func(int32) error {
 			return rpctypes.ErrGRPCRequestTooManyRequests
 		})
 		locker := NewEtcdLocker(client, WithMaxTryLockTimeout(100*time.Millisecond), WithCooldownTryLockDuration(time.Hour))
@@ -127,7 +124,7 @@ func TestWaitAcquireRetriesRejectedLeaseGrant(t *testing.T) {
 	t.Run("Stop retrying when the caller cancels", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		client, grants := leaseGrantTestClient(t, func(int32) error {
+		client, grants := clientWithRPCRejections(t, "/etcdserverpb.Lease/LeaseGrant", func(int32) error {
 			cancel()
 			return rpctypes.ErrGRPCRequestTooManyRequests
 		})
@@ -139,31 +136,6 @@ func TestWaitAcquireRetriesRejectedLeaseGrant(t *testing.T) {
 		require.Nil(t, lock)
 		require.EqualValues(t, 1, grants.Load())
 	})
-}
-
-func leaseGrantTestClient(t *testing.T, reject func(int32) error) (*etcdv3.Client, *atomic.Int32) {
-	t.Helper()
-
-	grants := new(atomic.Int32)
-	client, err := etcdv3.New(etcdv3.Config{
-		Endpoints: []string{"http://localhost:2379"},
-		DialOptions: []grpc.DialOption{
-			grpc.WithChainUnaryInterceptor(func(ctx context.Context, method string, req, reply any, conn *grpc.ClientConn, invoke grpc.UnaryInvoker, opts ...grpc.CallOption) error {
-				if method == "/etcdserverpb.Lease/LeaseGrant" {
-					err := reject(grants.Add(1))
-					if err != nil {
-						return err
-					}
-				}
-				return invoke(ctx, method, req, reply, conn, opts...)
-			}),
-		},
-	})
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		require.NoError(t, client.Close())
-	})
-	return client, grants
 }
 
 func TestWaitAcquire(t *testing.T) {

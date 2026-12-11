@@ -5,7 +5,6 @@ import (
 	"sync"
 	"time"
 
-	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	etcdv3 "go.etcd.io/etcd/client/v3"
 	"go.etcd.io/etcd/client/v3/concurrency"
 
@@ -242,13 +241,10 @@ func (locker *EtcdLocker) createSession(ctx context.Context, ttl int, wait bool)
 	retrier := retry.New(retry.WithWaitDuration(locker.cooldownTryLockDuration), retry.WithoutMaxAttempts())
 
 	var session *concurrency.Session
-	err := retrier.Do(retryCtx, func(context.Context) error {
+	err := retryTooManyRequests(retryCtx, retrier, func(context.Context) error {
 		// NewSession uses the etcd client's context to keep a successful lease alive.
 		var err error
 		session, err = concurrency.NewSession(locker.client, concurrency.WithTTL(ttl))
-		if err != nil && !errors.Is(err, rpctypes.ErrTooManyRequests) {
-			return retry.NewRetryCancelError(err)
-		}
 		return err
 	})
 	return session, err

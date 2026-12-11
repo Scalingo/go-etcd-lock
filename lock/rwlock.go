@@ -300,11 +300,15 @@ func (l *EtcdRWLock) Release() error {
 		return nil
 	}
 
-	_, err := l.client.Delete(context.Background(), l.lockKey)
+	ctx := context.Background()
+	err := retryRelease(ctx, func(ctx context.Context) error {
+		_, err := l.client.Delete(ctx, l.lockKey)
+		return err
+	})
 	if err != nil {
-		return errors.Wrap(context.Background(), err, "delete read lock key")
+		return errors.Wrap(ctx, err, "delete read lock key")
 	}
-	l.metrics.recordRelease(context.Background(), readLock)
+	l.metrics.recordRelease(ctx, readLock)
 	err = closeRWSession(l.session)
 	if err != nil {
 		return err
@@ -319,11 +323,14 @@ func closeRWSession(session *concurrency.Session) error {
 		return nil
 	}
 
-	err := session.Close()
+	ctx := context.Background()
+	err := retryRelease(ctx, func(context.Context) error {
+		return session.Close()
+	})
 	if err == nil || err == rpctypes.ErrLeaseNotFound {
 		return nil
 	}
-	return errors.Wrap(context.Background(), err, "close rw lock session")
+	return errors.Wrap(ctx, err, "close rw lock session")
 }
 
 // Key layout for a resourceKey like "/etcd-lock/my-lock":
